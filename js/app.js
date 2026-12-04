@@ -2,7 +2,6 @@
 const KEY='rad145-interactive-v1', byId=id=>document.getElementById(id);
 const clean=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const rich=t=>clean(t).replace(/\n/g,'<br>');
-const day=86400000;
 const today=()=>new Date().toISOString().slice(0,10);
 const rnd=(a,b)=>Math.floor(Math.random()*(b-a+1))+a;
 const pick=a=>a[rnd(0,a.length-1)];
@@ -19,7 +18,17 @@ const moduleById=id=>modules().find(m=>m.id===id);
 const allItems=()=>modules().flatMap(m=>m.items.map(i=>({...i,section:m.id,sectionTitle:m.title,course:m.course})));
 const itemPool=ms=>ms.flatMap(m=>m.items.filter(i=>Array.isArray(i.wrong)&&i.wrong.length>=3).map(i=>({...i,section:m.id,sectionTitle:m.title})));
 const cardTotal=()=>modules().reduce((n,m)=>n+m.items.length,0);
-function cardStatsFor(m){let known=0,due=0,seen=0;for(const x of m.items){let c=state.cards[x.id];if(c?.seen){seen++;if(c.streak>=2)known++;if(!c.due||c.due<=today())due++;}else due++;}return {known,due,seen,total:m.items.length}}
+const wasReviewed=c=>Boolean(c?.reviewed||c?.seen);
+const isCardKnown=c=>c?.known??(c?.streak>0);
+function cardStatsFor(m){
+ let known=0,seen=0;
+ for(const item of m.items){
+  const status=state.cards[item.id];
+  if(wasReviewed(status))seen++;
+  if(isCardKnown(status))known++;
+ }
+ return {known,seen,total:m.items.length,active:m.items.length-known};
+}
 function questionStats(m){let attempts=0,correct=0;for(const i of m.items){let s=state.stats[i.id];if(s){attempts+=s.attempts;correct+=s.correct}}return{attempts,correct}}
 const sectionLink=(p,id)=>`#/${p}/${encodeURIComponent(id)}`;
 const escUrl=x=>encodeURIComponent(String(x));
@@ -35,7 +44,7 @@ function pageHeader(name,intro,course='',id=''){const m=id?moduleById(id):null;r
 // Corrections are local, suggested changes only. Built-in answer keys are never changed here.
 const CORRECTION_FORMAT='rad145-correction-reports-v1';
 function correctionKey(kind,sectionId,itemId){return JSON.stringify([kind,sectionId,String(itemId)])}
-function flagButton(kind,sectionId,ref){const t=flagTarget(kind,sectionId,ref);const marked=t&&state.reports.some(r=>r?.key===correctionKey(t.kind,t.sectionId,t.itemId));return `<button type="button" class="button small secondary" data-flag-kind="${clean(kind)}" data-flag-section="${clean(sectionId)}" data-flag-ref="${clean(ref)}">${marked?'Flagged — edit report':'Flag correction'}</button>`}
+function flagButton(kind,sectionId,ref){const t=flagTarget(kind,sectionId,ref);const marked=t&&state.reports.some(r=>r?.key===correctionKey(t.kind,t.sectionId,t.itemId));return `<button type="button" class="button small secondary" data-flag-kind="${clean(kind)}" data-flag-section="${clean(sectionId)}" data-flag-ref="${clean(ref)}">${marked?'Flagged — edit report':kind==='card'?'Submit Correction':'Flag correction'}</button>`}
 function flagTarget(kind,sectionId,ref){
  const m=moduleById(sectionId);if(!m)return null;
  if(kind==='lesson'){
@@ -145,10 +154,13 @@ document.addEventListener('click',e=>{
  e.preventDefault();
 });
 let deck=null;
-function cardsFor(m,filter){const a=m.items.filter(x=>{const c=state.cards[x.id];if(filter==='due')return !c?.due||c.due<=today();if(filter==='missed')return c?.streak===0&&c.seen;return true});return a}
+function cardsFor(m,filter){
+ if(filter==='all')return m.items;
+ return m.items.filter(item=>isCardKnown(state.cards[item.id])===(filter==='known'));
+}
 function recognitionFilters(m){
  const chapters=[...new Set(m.items.filter(item=>item.image).map(item=>item.sourceChapter))].sort();
- return `<div class="toolbar"><label class="field"><span>Source chapter</span><select id="recognitionChapter"><option value="">All chapters</option>${chapters.map(chapter=>`<option value="${clean(chapter)}">Chapter ${clean(chapter)}</option>`).join('')}</select></label><label class="field"><span>Source lecture</span><select id="recognitionLecture"></select></label></div>`;
+ return `<label class="field"><span>Chapter</span><select id="recognitionChapter"><option value="">All chapters</option>${chapters.map(chapter=>`<option value="${clean(chapter)}">Chapter ${clean(chapter)}</option>`).join('')}</select></label><label class="field"><span>Lecture</span><select id="recognitionLecture"></select></label>`;
 }
 function bindRecognitionFilters(m){
  const chapter=byId('recognitionChapter'), lecture=byId('recognitionLecture');
@@ -160,15 +172,118 @@ function bindRecognitionFilters(m){
  lecture.onchange=refreshDeck;
  fillLectures();
 }
-function renderCards(id){const m=moduleById(id);if(!m)return notFound();if(m.recognition==='overview')return renderStudy(id);deck={id,filter:'all',index:0,flipped:false,ids:[],order:[]};byId('app').innerHTML=`<main class="shell">${pageHeader(m.title+' — Flashcards','Try to answer before flipping. Mark “Know it” or “Again” to build a spaced-review queue.',m.course,m.id)}<div class="panel"><div class="toolbar"><label class="field" style="margin:0"><span>Cards to show</span><select id="cardFilter"><option value="all">All cards</option><option value="due">Due or new</option><option value="missed">Most recently missed</option></select></label><button class="button secondary small" id="shuffleCards">Shuffle</button><button class="button secondary small" id="shareSectionCards">Export my cards</button><button class="button secondary small push" id="showCardBuilder">+ Add card</button></div>${m.recognition?recognitionFilters(m):''}<div id="cardHost"></div></div><details class="details flash-maker" id="cardMaker"><summary>Create a flashcard (and optional quiz question)</summary><form id="addCardForm"><label class="field"><span>Question / front *</span><input name="q" required maxlength="250"></label><label class="field"><span>Short answer / back *</span><textarea name="a" required maxlength="400"></textarea></label><label class="field"><span>Explanation or example</span><textarea name="why" maxlength="600"></textarea></label><p class="small muted">To also include this card in multiple-choice tests, supply all three wrong answers.</p><label class="field"><span>Wrong choice 1</span><input name="w1" maxlength="200"></label><label class="field"><span>Wrong choice 2</span><input name="w2" maxlength="200"></label><label class="field"><span>Wrong choice 3</span><input name="w3" maxlength="200"></label><button class="button" type="submit">Save to this section</button><p class="tiny">Your additions are saved in this browser; export a backup to move them to another device.</p></form></details><details class="details" id="sharedCardsTools"><summary>Import shared flashcards (JSON)</summary><p class="small">Choose a flashcard pack sent by a classmate. Cards are placed in their matching lessons and existing cards are preserved. No scores or review history are imported.</p><label class="field"><span>Flashcard share file</span><input type="file" id="sharedCardsFileSection" accept=".json,application/json"></label><p class="tiny">Share files are separate from Progress Backup files and weekly source updates.</p></details></main>`;
+function renderCards(id){
+ const m=moduleById(id);
+ if(!m)return notFound();
+ if(m.recognition==='overview')return renderStudy(id);
+ deck={id,filter:'all',index:0,flipped:false,reviewRecorded:false,order:[]};
+ byId('app').innerHTML=`<main class="shell">
+  ${pageHeader(m.title+' — Flashcards','Recall the answer, then flip to check and rate your recall.',m.course,m.id)}
+  <div class="panel">
+   <div class="flash-tools">
+    <label class="field"><span>Review status</span><select id="cardFilter"><option value="all">All cards</option><option value="active">Active practice</option><option value="known">Known cards</option></select></label>
+    ${m.recognition?recognitionFilters(m):''}
+    <button class="button secondary small" id="shuffleCards" type="button">Shuffle</button>
+    <button class="button secondary small" id="shareSectionCards" type="button">Export my cards</button>
+    <button class="button secondary small" id="showCardBuilder" type="button">+ Add card</button>
+   </div>
+   <div id="cardHost">
+     <div class="flash-status small muted" id="flashStatus"></div>
+     <div id="flashFace" class="flash-stage" role="region" tabindex="0" aria-keyshortcuts="Enter Space ArrowLeft ArrowRight"></div>
+     <div class="flash-nav" role="group" aria-label="Flashcard navigation">
+      <button class="button secondary small" id="prevCard" type="button" aria-label="Previous flashcard">Previous</button>
+      <button class="button secondary small" id="flipCard" type="button" aria-controls="flashFace">Flip</button>
+      <button class="button secondary small" id="nextCard" type="button" aria-label="Next flashcard">Next</button>
+     </div>
+     <div class="flash-review-actions" id="flashReviewActions" role="group" aria-label="Answer actions" inert>
+      <button class="button" id="knowCard" type="button" aria-label="Mark as known and go to the next card" disabled>Know it</button>
+      <div id="flashCorrection"></div>
+     </div>
+   </div>
+  </div><details class="details flash-maker" id="cardMaker"><summary>Create a flashcard (and optional quiz question)</summary><form id="addCardForm"><label class="field"><span>Question / front *</span><input name="q" required maxlength="250"></label><label class="field"><span>Short answer / back *</span><textarea name="a" required maxlength="400"></textarea></label><label class="field"><span>Explanation or example</span><textarea name="why" maxlength="600"></textarea></label><p class="small muted">To also include this card in multiple-choice tests, supply all three wrong answers.</p><label class="field"><span>Wrong choice 1</span><input name="w1" maxlength="200"></label><label class="field"><span>Wrong choice 2</span><input name="w2" maxlength="200"></label><label class="field"><span>Wrong choice 3</span><input name="w3" maxlength="200"></label><button class="button" type="submit">Save to this section</button><p class="tiny">Your additions are saved in this browser; export a backup to move them to another device.</p></form></details><details class="details" id="sharedCardsTools"><summary>Import shared flashcards (JSON)</summary><p class="small">Choose a flashcard pack sent by a classmate. Cards are placed in their matching lessons and existing cards are preserved. No scores or review history are imported.</p><label class="field"><span>Flashcard share file</span><input type="file" id="sharedCardsFileSection" accept=".json,application/json"></label><p class="tiny">Share files are separate from Progress Backup files and weekly source updates.</p></details></main>`;
 if(m.recognition)bindRecognitionFilters(m);
-byId('cardFilter').onchange=e=>{deck.filter=e.target.value;deck.index=0;deck.flipped=false;refreshDeck()};byId('shuffleCards').onclick=()=>{deck.order=shuffle(deck.order);deck.index=0;deck.flipped=false;drawCard()};byId('showCardBuilder').onclick=()=>{byId('cardMaker').open=true;byId('cardMaker').scrollIntoView({behavior:'smooth',block:'start'})};byId('shareSectionCards').onclick=()=>exportSharedCards(id);byId('sharedCardsFileSection').onchange=e=>importSharedCards(e.target.files?.[0],e.target);
+const face=byId('flashFace');
+face.onclick=()=>{if(!window.getSelection()?.toString())flipCard()};
+face.onkeydown=e=>{
+ if(e.key!=='Enter'&&e.key!==' ')return;
+ e.preventDefault();
+ if(!e.repeat)flipCard();
+};
+byId('flipCard').onclick=flipCard;
+byId('prevCard').onclick=()=>moveCard(-1);
+byId('nextCard').onclick=()=>moveCard(1);
+byId('knowCard').onclick=changeCardMastery;
+byId('cardFilter').onchange=e=>{deck.filter=e.target.value;deck.index=0;deck.flipped=false;refreshDeck()};byId('shuffleCards').onclick=()=>{deck.order=shuffle(deck.order);deck.index=0;deck.flipped=false;deck.reviewRecorded=false;drawCard()};byId('showCardBuilder').onclick=()=>{byId('cardMaker').open=true;byId('cardMaker').scrollIntoView({behavior:'smooth',block:'start'})};byId('shareSectionCards').onclick=()=>exportSharedCards(id);byId('sharedCardsFileSection').onchange=e=>importSharedCards(e.target.files?.[0],e.target);
 byId('addCardForm').onsubmit=e=>{e.preventDefault();let f=new FormData(e.target),q=String(f.get('q')||'').trim(),a=String(f.get('a')||'').trim(),why=String(f.get('why')||'').trim(),wrong=['w1','w2','w3'].map(k=>String(f.get(k)||'').trim());if(!q||!a)return; if(wrong.some(Boolean)&&wrong.some(x=>!x)){alert('Supply all three wrong choices or leave all three empty.');return}const item={id:`custom-${id}-${Date.now()}-${rnd(100,999)}`,q,a,why:why||a,wrong:wrong.every(Boolean)?wrong:[],source:'User-created'};addCustomItem(id,item);save();e.target.reset();byId('cardMaker').open=false;refreshDeck();};refreshDeck()}
 function addCustomItem(sectionId,item){let m=moduleById(sectionId);if(!state.custom[sectionId])state.custom[sectionId]={id:sectionId,items:[],lesson:[]};state.custom[sectionId].items.push(item)}
-function refreshDeck(){let m=moduleById(deck.id);const chapter=byId('recognitionChapter')?.value, lecture=byId('recognitionLecture')?.value;deck.order=cardsFor(m,deck.filter).filter(card=>(!chapter||card.sourceChapter===chapter)&&(!lecture||card.sourceLecture===lecture)).map(card=>card.id);deck.index=0;deck.flipped=false;drawCard()}
-function drawCard(){const m=moduleById(deck.id),items=m.items,ids=deck.order,host=byId('cardHost');if(!host)return;if(!ids.length){host.innerHTML='<div class="empty">No cards in this filter. Choose “All cards” to review the entire section.</div>';return}deck.index=(deck.index+ids.length)%ids.length;const x=items.find(i=>i.id===ids[deck.index]);const status=state.cards[x.id]||{},src=clean(x.source||m.source);host.innerHTML=`<div class="small muted" style="text-align:center;margin-bottom:10px">Card <strong class="flash-count">${deck.index+1} / ${ids.length}</strong> · ${status.seen?'Reviewed':'New'} ${status.due?'· Next review: '+clean(status.due):''}</div><button id="flashFace" type="button" class="flash-stage" aria-label="Flip flashcard"><span class="flash-kicker">${deck.flipped?'Answer':'Question'}</span><span class="flash-question">${clean(deck.flipped?x.a:x.q)}</span>${!deck.flipped&&m.recognition&&/^assets\/positioning-reset\/[a-z0-9-]+\.(?:jpg|jpeg|png)$/.test(x.image)?`<img class="study-illustration" style="max-height:60vh;object-fit:contain" src="${clean(x.image)}" alt="Original recognition image">`:''}${deck.flipped?`<span class="flash-explain">${clean(x.why||'')}</span><span class="source">${src}</span>`:''}<span class="flash-hint">Select the card to ${deck.flipped?'see the question':'reveal the answer'} · Spacebar flips</span></button><div class="flash-nav"><button class="button secondary small" id="prevCard">Previous</button><button class="button secondary small" id="flipCard">Flip</button><button class="button secondary small" id="nextCard">Next</button></div><div class="toolbar" style="justify-content:center"><button class="button warn" id="againCard">Again</button><button class="button" id="knowCard">Know it</button></div><p class="tiny" style="text-align:center">Marking a card updates its local spaced-review schedule.</p>${deck.flipped?`<div class="toolbar" style="justify-content:center">${flagButton('card',m.id,x.id)}</div>`:''}`;
-byId('flashFace').onclick=byId('flipCard').onclick=()=>{deck.flipped=!deck.flipped;drawCard()};byId('prevCard').onclick=()=>{deck.index--;deck.flipped=false;drawCard()};byId('nextCard').onclick=()=>{deck.index++;deck.flipped=false;drawCard()};byId('againCard').onclick=()=>rateCard(x.id,false);byId('knowCard').onclick=()=>rateCard(x.id,true);}
-function rateCard(id,known){let c=state.cards[id]||{seen:0,streak:0};c.seen++;c.streak=known?Math.min(c.streak+1,7):0;c.last=today();c.due=new Date(Date.now()+((known?[0,1,3,7,14,30,60,90][c.streak]:0)*day)).toISOString().slice(0,10);state.cards[id]=c;save();if(deck.filter!=='all'){const keep=deck.order.indexOf(id);deck.order.splice(keep,1);if(deck.index>=deck.order.length)deck.index=0}else deck.index++;deck.flipped=false;drawCard()}
+function refreshDeck(){let m=moduleById(deck.id);const chapter=byId('recognitionChapter')?.value, lecture=byId('recognitionLecture')?.value;deck.order=cardsFor(m,deck.filter).filter(card=>(!chapter||card.sourceChapter===chapter)&&(!lecture||card.sourceLecture===lecture)).map(card=>card.id);deck.index=0;deck.flipped=false;deck.reviewRecorded=false;drawCard()}
+function flipCard(){
+ if(!deck.order.length)return;
+ deck.flipped=!deck.flipped;
+ const id=deck.order[deck.index], status=state.cards[id];
+ if(deck.flipped&&!deck.reviewRecorded){
+  state.cards[id]={...status,reviewed:true,reviewCount:(status?.reviewCount||0)+1};
+  deck.reviewRecorded=true;
+  save();
+ }
+ drawCard();
+}
+function moveCard(offset){
+ if(!deck.order.length)return;
+ deck.index+=offset;
+ deck.flipped=false;
+ deck.reviewRecorded=false;
+ drawCard();
+}
+function drawCard(){
+ const ids=deck.order;
+ const face=byId('flashFace'), revealed=Boolean(ids.length)&&deck.flipped;
+ for(const id of ['prevCard','flipCard','nextCard'])byId(id).disabled=!ids.length;
+ byId('flashReviewActions').toggleAttribute('inert',!revealed);
+ byId('knowCard').disabled=!revealed;
+ face.tabIndex=ids.length?0:-1;
+ byId('cardHost').querySelector('[data-correction-editor]')?.remove();
+ if(!ids.length){
+  byId('flashStatus').textContent='No matching cards';
+  face.setAttribute('aria-label','Empty flashcard review');
+  face.innerHTML='<div class="flash-content"><p>No cards match these filters. Change the filters to see more cards.</p></div>';
+  byId('flashCorrection').textContent='';
+  return;
+ }
+ deck.index=(deck.index+ids.length)%ids.length;
+ const m=moduleById(deck.id), item=m.items.find(x=>x.id===ids[deck.index]);
+ const status=state.cards[item.id]||{}, known=isCardKnown(status);
+ const mastery=byId('knowCard');
+ mastery.textContent=known?'Clear known status':'Know it';
+ mastery.setAttribute('aria-label',known?'Clear known status and go to the next card':'Mark as known and go to the next card');
+ const image=!revealed&&m.recognition&&/^assets\/positioning-reset\/[a-z0-9-]+\.(?:jpg|jpeg|png)$/.test(item.image);
+ byId('flashStatus').innerHTML=`<span>Card <strong class="flash-count">${deck.index+1} / ${ids.length}</strong> · ${wasReviewed(status)?'Reviewed':'New'}</span>${known?'<span>Known</span>':''}`;
+ face.setAttribute('aria-label',revealed?'Flashcard answer':'Flashcard question');
+ face.innerHTML=`<div class="flash-content${image?' flash-content-image':''}">
+  <span class="flash-kicker">${revealed?'Answer':'Question'}</span>
+  <span class="flash-question">${rich(revealed?item.a:item.q)}</span>
+  ${image?`<img class="flash-image" src="${clean(item.image)}" alt="Original recognition image">`:''}
+  ${revealed?`<span class="flash-explain">${rich(item.why||'')}</span><span class="source">${clean(item.source||m.source)}</span>`:''}
+ </div>`;
+ face.scrollTop=0;
+ byId('flipCard').setAttribute('aria-label',revealed?'Show question':'Reveal answer');
+ byId('flashCorrection').innerHTML=flagButton('card',m.id,item.id);
+}
+function changeCardMastery(){
+ const id=deck.order[deck.index];
+ if(!deck.flipped||!id)return;
+ const status=state.cards[id];
+ state.cards[id]={...status,known:!isCardKnown(status)};
+ save();
+ if(deck.filter!=='all'){
+  deck.order.splice(deck.index,1);
+  if(deck.index>=deck.order.length)deck.index=0;
+  deck.flipped=false;
+  deck.reviewRecorded=false;
+  drawCard();
+ }else moveCard(1);
+ byId(deck.order.length?'flipCard':'cardFilter').focus({preventScroll:true});
+}
 function makeNumeric(template,section){const k=template.kind,id=template.id;const mul=(a,b)=>a*b;let q='',v=0,unit='',ex='';let I,V,R,P,n,t,A,Z,d,f;
 switch(k){
 case 'ohm-v': I=rnd(2,12);R=rnd(2,15);v=I*R;unit='V';q=`A circuit has I = ${I} A and R = ${R} Ω. Find voltage V.`;ex=`V = I×R = ${I}×${R} = ${v} V.`;break;
@@ -207,15 +322,15 @@ const total=quiz.questions.length,pct=correct/total*100;state.history.push({id:'
 function findNumericKind(id){const x=id.split('-');for(const m of modules())for(const n of m.numerics||[])if(id.startsWith(n.id+'-'))return n.kind;return 'ohm-v'}
 function renderProgress(){
  const h=state.history.slice().reverse();
- const studied=Object.values(state.cards).filter(c=>c.seen).length;
- const due=modules().reduce((n,m)=>n+cardStatsFor(m).due,0);
+ const studied=Object.values(state.cards).filter(wasReviewed).length;
+ const active=modules().reduce((n,m)=>n+cardStatsFor(m).active,0);
  const recent=h.slice(0,5);
  const historyRows=h.map((x,revIndex)=>{
   const originalIndex=state.history.length-1-revIndex;
   const when=Number.isNaN(new Date(x.date).getTime())?'Date unavailable':new Date(x.date).toLocaleString();
   return `<li><div class="toolbar" style="margin:0;align-items:center"><div style="flex:1;min-width:180px"><strong>${clean(x.course)}</strong> · ${clean(x.correct)}/${clean(x.total)} (${clean(x.percent)}%)<br><span class="tiny">${clean(when)}</span></div><button type="button" class="button small secondary" data-remove-test="${originalIndex}" aria-label="Remove this test result">Remove</button></div></li>`;
  });
- byId('app').innerHTML=`<main class="shell">${pageHeader('Progress & Backup','Saved results stay in this browser. Use Export Backup to preserve your scores and custom study content.','RAD145')}<div class="stat-grid"><div class="stats-card"><strong>${studied}</strong><span>Distinct cards reviewed</span></div><div class="stats-card"><strong>${due}</strong><span>Cards due / new</span></div><div class="stats-card"><strong>${h.length}</strong><span>Tests completed</span></div><div class="stats-card"><strong>${recent.length?fmt(recent.reduce((s,x)=>s+x.correct/x.total,0)/recent.length*100)+'%':'—'}</strong><span>Last 5 test average</span></div></div><div class="two-col"><div><div class="panel"><h2>Per-section recall</h2>${modules().map(m=>{const s=cardStatsFor(m),q=questionStats(m);return `<div style="margin:14px 0"><a href="${sectionLink('cards',m.id)}"><strong>${clean(m.title)}</strong></a><p class="tiny">Cards reviewed ${s.seen}/${s.total} · Confident ${s.known} · Due/new ${s.due} · Question responses ${q.attempts}</p><div class="progress"><span style="width:${Math.round(s.seen/s.total*100)||0}%"></span></div></div>`}).join('')}</div></div><aside><div class="panel"><h2>Test history</h2><p class="small">Remove individual results or clear your test history. Your flashcard progress is unaffected unless you choose the full reset below.</p><ul class="history-list" id="testHistoryList" style="max-height:400px;overflow:auto">${historyRows.slice(0,12).join('')||'<li class="muted">No tests completed yet.</li>'}</ul>${h.length>12?`<button class="button small secondary" id="showFullTestHistory" style="margin-top:12px">Show all ${h.length} tests</button>`:''}<button class="button small secondary" id="clearTestHistory" style="margin-top:12px" ${h.length?'':'disabled'}>Clear all test history and quiz counts</button><p class="tiny">Removing a single test updates history and averages, but earlier per-question response counts remain. Clearing all test history also resets those counts.</p></div><div class="panel"><h2>Keep a safe backup</h2><p class="small">Export progress and your added cards or imported modules. Import the backup when switching browsers or computers.</p><button class="button" id="exportBackup">Export Backup (JSON)</button><label class="field"><span>Restore a backup</span><input type="file" id="restoreBackup" accept=".json,application/json"></label><details class="details"><summary>Reset all study progress</summary><p class="small">Starts flashcards and tests from zero. Preserves your added study content and theme. Export a backup first if you may want this data later.</p><button class="button warn small" type="button" id="resetAllProgress">Reset all study progress</button></details></div></aside></div></main>`;
+ byId('app').innerHTML=`<main class="shell">${pageHeader('Progress & Backup','Saved results stay in this browser. Use Export Backup to preserve your scores and custom study content.','RAD145')}<div class="stat-grid"><div class="stats-card"><strong>${studied}</strong><span>Distinct cards reviewed</span></div><div class="stats-card"><strong>${active}</strong><span>Cards for active practice</span></div><div class="stats-card"><strong>${h.length}</strong><span>Tests completed</span></div><div class="stats-card"><strong>${recent.length?fmt(recent.reduce((s,x)=>s+x.correct/x.total,0)/recent.length*100)+'%':'—'}</strong><span>Last 5 test average</span></div></div><div class="two-col"><div><div class="panel"><h2>Per-section recall</h2>${modules().map(m=>{const s=cardStatsFor(m),q=questionStats(m);return `<div style="margin:14px 0"><a href="${sectionLink('cards',m.id)}"><strong>${clean(m.title)}</strong></a><p class="tiny">Cards reviewed ${s.seen}/${s.total} · Known ${s.known} · Active ${s.active} · Question responses ${q.attempts}</p><div class="progress"><span style="width:${Math.round(s.seen/s.total*100)||0}%"></span></div></div>`}).join('')}</div></div><aside><div class="panel"><h2>Test history</h2><p class="small">Remove individual results or clear your test history. Your flashcard progress is unaffected unless you choose the full reset below.</p><ul class="history-list" id="testHistoryList" style="max-height:400px;overflow:auto">${historyRows.slice(0,12).join('')||'<li class="muted">No tests completed yet.</li>'}</ul>${h.length>12?`<button class="button small secondary" id="showFullTestHistory" style="margin-top:12px">Show all ${h.length} tests</button>`:''}<button class="button small secondary" id="clearTestHistory" style="margin-top:12px" ${h.length?'':'disabled'}>Clear all test history and quiz counts</button><p class="tiny">Removing a single test updates history and averages, but earlier per-question response counts remain. Clearing all test history also resets those counts.</p></div><div class="panel"><h2>Keep a safe backup</h2><p class="small">Export progress and your added cards or imported modules. Import the backup when switching browsers or computers.</p><button class="button" id="exportBackup">Export Backup (JSON)</button><label class="field"><span>Restore a backup</span><input type="file" id="restoreBackup" accept=".json,application/json"></label><details class="details"><summary>Reset all study progress</summary><p class="small">Starts flashcards and tests from zero. Preserves your added study content and theme. Export a backup first if you may want this data later.</p><button class="button warn small" type="button" id="resetAllProgress">Reset all study progress</button></details></div></aside></div></main>`;
  byId('testHistoryList').onclick=e=>{
   const button=e.target.closest('[data-remove-test]');if(!button)return;
   const index=Number(button.dataset.removeTest);
@@ -295,18 +410,7 @@ function exportBackup(){downloadJSON('RAD145-backup-'+today()+'.json',{format:'r
 function restoreBackupJSON(file){if(!file)return;const reader=new FileReader;reader.onload=()=>{let data;try{data=JSON.parse(reader.result)}catch(e){alert('Not a valid JSON file.');return}if(data.format!=='rad145-study-backup-v1'||!data.state||!data.state.cards||!data.state.stats){alert('This does not appear to be a RAD145 progress backup.');return}if(!confirm('Restore backup and replace the current local progress and custom content? Export your current backup first if needed.'))return;for(const key of ['cards','stats','history','custom','theme'])if(data.state[key]!==undefined)state[key]=data.state[key];state.reports=Array.isArray(data.state.reports)?data.state.reports.filter(r=>r&&typeof r==='object'&&typeof r.key==='string'&&typeof r.suggested==='string'):[];save();location.hash='#/progress';render();alert('Backup restored.');};reader.readAsText(file)}
 function renderManage(){byId('app').innerHTML=`<main class="shell">${pageHeader('Content & Backup','Review reference materials, export your progress, or restore a saved study backup.','RAD145')}<div class="two-col"><div><div class="panel"><h2>Reference library</h2><p class="small">Physics journals, formula toolkit, Positioning slide map, and A&P I lesson map are included under <code>references/</code>. On-screen lessons use concise recall-oriented wording.</p><div class="section-links"><a href="references/Structure_of_Matter_Study_Edition.md">Structure journal (MD)</a><a href="references/Electricity_Study_Edition.md">Electricity journal (MD)</a><a href="references/Magnetism_and_Electromagnetism_Study_Edition.md">Magnetism journal (MD)</a><a href="references/Magnetism_and_Electromagnetism_Study_Edition.docx">Magnetism journal (Word)</a><a href="references/Electricity_Formula_Triangles.docx">Formula toolkit (Word)</a><a href="references/POSITIONING_LESSON_MAP.md">Positioning source map (MD)</a><a href="references/ANATOMY_PHYSIOLOGY_I_LESSON_MAP.md">A&P I lesson map (MD)</a></div></div><div class="panel"><h2>Important about storage</h2><p>Progress and browser-created content are saved using localStorage, which can be deleted if you clear browser data, change browsers, or move the website. The Export Backup file is your portable record.</p><p>The local version and GitHub Pages have separate browser storage. Export from one and restore on the other when transferring results.</p><p>New course lessons are added through website updates, not by uploading slides here. ChatGPT does not automatically receive your local quiz scores. Export a backup when you want help generating an exam based on your history.</p></div></div><aside><div class="panel"><h2>Backup tools</h2><button class="button full" id="exportData">Export progress + additions</button><label class="field"><span>Restore a progress backup (JSON)</span><input type="file" id="importData" accept=".json,application/json"></label><p class="tiny">A progress backup restores only this browser's study data. No file is uploaded to a server.</p></div><div class="panel"><h2>Share flashcards with classmates</h2><p class="small">Export only personal and shared cards (no scores or history). Send the JSON file to classmates manually; they can import it into their matching lessons.</p><button class="button secondary full" id="exportSharedCardsAll">Export my flashcards (JSON)</button><label class="field"><span>Import classmates' flashcards (JSON)</span><input type="file" id="importSharedCardsAll" accept=".json,application/json"></label><p class="tiny">Imports merge new cards without changing saved quiz results. Not a weekly slide/content importer.</p></div>${correctionManagementHTML()}<div class="panel"><h2>Installed content</h2><p><strong>${modules().length}</strong> modules</p><p><strong>${cardTotal()}</strong> cards/question prompts</p><p><strong>${Object.keys(state.custom||{}).length}</strong> imported or edited section datasets</p><a href="#/exam" class="button secondary small">Take a major test</a></div></aside></div></main>`;byId('exportData').onclick=exportBackup;byId('importData').onchange=e=>restoreBackupJSON(e.target.files?.[0]);byId('exportSharedCardsAll').onclick=()=>exportSharedCards();byId('importSharedCardsAll').onchange=e=>importSharedCards(e.target.files?.[0],e.target);byId('exportCorrections').onclick=exportCorrections;byId('correctionList').onclick=e=>{const b=e.target.closest('[data-remove-correction]');if(!b)return;const i=state.reports.findIndex(r=>r.id===b.dataset.removeCorrection);if(i<0)return;if(!confirm('Remove this locally saved correction flag? Export a report first if it has not been sent for review.'))return;state.reports.splice(i,1);save();renderManage()}}
 function notFound(){byId('app').innerHTML='<main class="shell"><div class="panel"><h1>Section not found</h1><p>Return to the <a href="#/">study library</a>.</p></div></main>'}
-function renderSkeletalModel(){
- byId('app').innerHTML=`<main class="shell">
-  ${pageHeader('Skeletal System in 3D','Rotate and zoom the model to explore the bones of the human skeleton.','3D Anatomy')}
-  <section class="panel" aria-label="Skeletal system model">
-   <div style="position:relative;width:100%;aspect-ratio:4/3">
-    <iframe src="https://easyanatomylab.com/embed/human-anatomy/skeletal-system?autorotate=0&amp;load=auto" style="position:absolute;inset:0;width:100%;height:100%;border:0" title="Skeletal system 3D model" loading="lazy" allow="fullscreen" allowfullscreen></iframe>
-   </div>
-   <p class="small muted">Skeletal system 3D model by <a href="https://easyanatomylab.com/human-anatomy/skeletal-system">EasyAnatomyLab</a>. Internet access required.</p>
-  </section>
- </main>`;
-}
-function render(){const visual=byId('studyVisualDialog');if(visual?.open)visual.close();navActive();document.documentElement.dataset.theme=state.theme==='dark'?'dark':'light';const r=findRoute();if(r.page==='home'||r.page==='course')renderHome(r.page==='course'?readCourseFilter(r.id):null);else if(r.page==='skeletal-system-3d')renderSkeletalModel();else if(r.page==='study')renderStudy(r.id);else if(r.page==='cards')renderCards(r.id);else if(r.page==='test')renderQuiz(r.id,false);else if(r.page==='exam')renderQuiz('',true);else if(r.page==='progress')renderProgress();else if(r.page==='manage')renderManage();else notFound();if(!document.activeElement?.matches('#filters button'))window.scrollTo(0,0)}
+function render(){const visual=byId('studyVisualDialog');if(visual?.open)visual.close();navActive();document.documentElement.dataset.theme=state.theme==='dark'?'dark':'light';const r=findRoute();if(r.page==='home'||r.page==='course')renderHome(r.page==='course'?readCourseFilter(r.id):null);else if(r.page==='skeletal-system-3d')location.replace('#/');else if(r.page==='study')renderStudy(r.id);else if(r.page==='cards')renderCards(r.id);else if(r.page==='test')renderQuiz(r.id,false);else if(r.page==='exam')renderQuiz('',true);else if(r.page==='progress')renderProgress();else if(r.page==='manage')renderManage();else notFound();if(!document.activeElement?.matches('#filters button'))window.scrollTo(0,0)}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-flag-kind]');if(b)openCorrectionEditor(b)});
 const textSizeKey='rad145-text-size';
 const textSizeButtons=document.querySelectorAll('[data-text-size]');
@@ -323,5 +427,11 @@ textSizeButtons.forEach(button=>button.addEventListener('click',()=>{
  applyTextSize(preset);
  try{localStorage.setItem(textSizeKey,preset)}catch{}
 }));
-byId('themeToggle').onclick=()=>{state.theme=state.theme==='dark'?'light':'dark';save();render()};window.addEventListener('hashchange',render);document.addEventListener('keydown',e=>{if(!deck||findRoute().page!=='cards'||/INPUT|TEXTAREA|SELECT|BUTTON|A/.test(document.activeElement?.tagName||''))return;if(e.key===' '){e.preventDefault();deck.flipped=!deck.flipped;drawCard()}else if(e.key==='ArrowRight'){deck.index++;deck.flipped=false;drawCard()}else if(e.key==='ArrowLeft'){deck.index--;deck.flipped=false;drawCard()}});render();
+byId('themeToggle').onclick=()=>{state.theme=state.theme==='dark'?'light':'dark';save();render()};window.addEventListener('hashchange',render);document.addEventListener('keydown',e=>{
+ if(!deck||findRoute().page!=='cards'||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||
+    document.activeElement?.closest('input, textarea, select, button, a, [contenteditable]'))return;
+ if(e.key===' '&&!e.repeat){e.preventDefault();flipCard()}
+ else if(e.key==='ArrowRight'){e.preventDefault();moveCard(1)}
+ else if(e.key==='ArrowLeft'){e.preventDefault();moveCard(-1)}
+});render();
 })();
